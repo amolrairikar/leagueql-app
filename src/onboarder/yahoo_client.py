@@ -18,11 +18,14 @@ player-data cache in S3 (see ``yahoo_player_stats_refresher``); records here car
 """
 
 import asyncio
+import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import aiohttp
+import boto3
+import botocore.exceptions
 import requests
 from utils import (
     describe_fetch_error,
@@ -46,6 +49,11 @@ from common.yahoo_members import (
 from common.yahoo_tokens import CachedAccessToken
 
 YAHOO_BASE_URL = "https://fantasysports.yahooapis.com/fantasy/v2"
+USER_LEAGUES_URL = (
+    f"{YAHOO_BASE_URL}/users;use_login=1/games;game_codes=nfl/leagues?format=json"
+)
+
+_dynamodb = boto3.client("dynamodb")
 
 # Per-league sub-resources fetched once per season (matchups are expanded per week separately).
 DATA_FETCH_TYPES = [
@@ -391,11 +399,7 @@ class YahooClient:
         then walks the ``renew`` chain backward to include every prior season. When ``is_refresh``
         only the current season is kept.
         """
-        url = (
-            f"{YAHOO_BASE_URL}/users;use_login=1/games;game_codes=nfl/leagues"
-            "?format=json"
-        )
-        payload = self._get_json(url)
+        payload = self._get_json(USER_LEAGUES_URL)
         leagues_by_id, leagues_by_key = self._parse_user_leagues(payload)
 
         current = leagues_by_id.get(self.league_id)
@@ -406,15 +410,7 @@ class YahooClient:
 
         lineage = [current]
         if not self.is_refresh:
-            # Walk renew ("{game_id}_{league_id}" -> "{game_key}.l.{league_id}") backward.
-            node = current
-            while node.get("renew"):
-                renew_key = _renew_to_league_key(node["renew"])
-                prior = leagues_by_key.get(renew_key)
-                if prior is None:
-                    break
-                lineage.append(prior)
-                node = prior
+            lineage.extend(_iter_renew_chain(current, leagues_by_key))
 
         for league in lineage:
             season = str(league.get("season"))
@@ -437,22 +433,7 @@ class YahooClient:
         self, payload: dict[str, Any]
     ) -> tuple[dict[str, dict], dict[str, dict]]:
         """Parse the user→games→leagues enumeration into id- and key-indexed league metas."""
-        by_id: dict[str, dict] = {}
-        by_key: dict[str, dict] = {}
-        users = _collection_items(
-            payload.get("fantasy_content", {}).get("users", {}), "user"
-        )
-        for user in users:
-            games = _collection_items(_flatten(user).get("games", {}), "game")
-            for game in games:
-                leagues = _collection_items(_flatten(game).get("leagues", {}), "league")
-                for league in leagues:
-                    meta = _flatten(league[0] if isinstance(league, list) else league)
-                    if meta.get("league_id"):
-                        by_id[str(meta["league_id"])] = meta
-                    if meta.get("league_key"):
-                        by_key[meta["league_key"]] = meta
-        return by_id, by_key
+        return _parse_user_leagues(payload)
 
     def _build_request_urls(self) -> list[tuple[str, str, str]]:
         """Build (season, data_type, url) tuples for every per-league sub-resource."""
@@ -567,6 +548,123 @@ class YahooClient:
                 }
             )
         return processed
+
+
+def _parse_user_leagues(
+    payload: dict[str, Any],
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Parse the user→games→leagues enumeration into id- and key-indexed league metas."""
+    by_id: dict[str, dict] = {}
+    by_key: dict[str, dict] = {}
+    users = _collection_items(
+        payload.get("fantasy_content", {}).get("users", {}), "user"
+    )
+    for user in users:
+        games = _collection_items(_flatten(user).get("games", {}), "game")
+        for game in games:
+            leagues = _collection_items(_flatten(game).get("leagues", {}), "league")
+            for league in leagues:
+                meta = _flatten(league[0] if isinstance(league, list) else league)
+                if meta.get("league_id"):
+                    by_id[str(meta["league_id"])] = meta
+                if meta.get("league_key"):
+                    by_key[meta["league_key"]] = meta
+    return by_id, by_key
+
+
+def _iter_renew_chain(
+    current: dict[str, Any], leagues_by_key: dict[str, dict]
+) -> Iterator[dict[str, Any]]:
+    """Yield each prior season's league meta by walking ``renew`` backward from ``current``.
+
+    ``renew`` is ``"{game_id}_{league_id}"`` and points at the prior season's league; the walk
+    stops when a league has no ``renew`` or the prior league isn't among the user's leagues.
+    """
+    node = current
+    while node.get("renew"):
+        prior = leagues_by_key.get(_renew_to_league_key(node["renew"]))
+        if prior is None:
+            return
+        yield prior
+        node = prior
+
+
+def resolve_yahoo_canonical_league_id(
+    league_id: str,
+    owner_user_id: str,
+    token_provider: Callable[[], str] | None = None,
+) -> str | None:
+    """Resolve the canonical league of a renewed Yahoo season (backend/league-onboarding).
+
+    Yahoo issues a new numeric league id each season. Using the owner's linked token, enumerate
+    their NFL leagues, find the entered league and walk its ``renew`` chain, looking each prior
+    season's league id up in ``LEAGUE_LOOKUP`` (``PLATFORM#YAHOO``). The first hit is the
+    existing canonical league. The owner of that canonical league is deliberately not compared
+    with ``owner_user_id`` (same as the Sleeper renewal resolution).
+
+    Args:
+        league_id: The entered (new-season) Yahoo league id, not yet in ``LEAGUE_LOOKUP``.
+        owner_user_id: Clerk user id whose linked Yahoo token authorizes the enumeration.
+        token_provider: Returns a valid Yahoo access token; defaults to the shared token engine
+            for ``owner_user_id`` (injected in tests).
+
+    Returns:
+        The existing ``canonical_league_id``, or ``None`` when the chain resolves nothing.
+
+    Raises:
+        ValueError: If the entered league isn't among the linked user's Yahoo leagues.
+        YahooReauthRequired: If the owner's Yahoo link is missing or revoked.
+        requests.exceptions.HTTPError: If the Yahoo enumeration request fails.
+        botocore.exceptions.ClientError: If a ``LEAGUE_LOOKUP`` read fails.
+    """
+    if token_provider is None:
+        from common.yahoo_tokens import from_env
+
+        token_provider = CachedAccessToken(from_env(), owner_user_id).get
+
+    response = requests.get(
+        USER_LEAGUES_URL,
+        headers={"Authorization": f"Bearer {token_provider()}"},
+        timeout=(5, 30),
+    )
+    response.raise_for_status()
+    leagues_by_id, leagues_by_key = _parse_user_leagues(response.json())
+
+    current = leagues_by_id.get(str(league_id))
+    if current is None:
+        raise ValueError(
+            f"Yahoo league {league_id} is not among the linked user's leagues"
+        )
+
+    table_name = os.environ["DYNAMODB_TABLE_NAME"]
+    for prior in _iter_renew_chain(current, leagues_by_key):
+        prior_id = prior.get("league_id")
+        if not prior_id:
+            continue
+        try:
+            result = _dynamodb.get_item(
+                TableName=table_name,
+                Key={
+                    "PK": {"S": f"LEAGUE#{prior_id}#PLATFORM#YAHOO"},
+                    "SK": {"S": "LEAGUE_LOOKUP"},
+                },
+            )
+        except botocore.exceptions.ClientError as e:
+            logger.error(
+                "DynamoDB error while resolving Yahoo canonical league ID: %s", e
+            )
+            raise
+        item = result.get("Item")
+        if item and item.get("canonical_league_id"):
+            canonical_league_id = item["canonical_league_id"]["S"]
+            logger.info(
+                "Resolved canonical_league_id %s for new season league ID %s via renew chain league %s",
+                canonical_league_id,
+                league_id,
+                prior_id,
+            )
+            return canonical_league_id
+    return None
 
 
 def _renew_to_league_key(renew: str) -> str:

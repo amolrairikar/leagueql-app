@@ -239,6 +239,20 @@ Feature: Onboard-to-processed pipeline (backend/league-onboarding, backend/data-
     And a LEAGUE_LOOKUP exists for onboarded league "200" platform "SLEEPER"
     And exactly one un-overwritten METADATA exists for canonical "canon-prior"
 
+  Scenario: Onboarding a renewed Yahoo season reuses the existing league without a duplicate METADATA (backend/league-onboarding)
+    # Yahoo issues a new league ID each season, linked by the renew pointer. Onboarding the new
+    # season's ID must fold into the existing canonical league — registering the new ID's
+    # LEAGUE_LOOKUP and preserving the original METADATA/owner even though a different user
+    # onboards it — never creating a second, duplicate league.
+    Given Yahoo player metadata and stats are cached in S3
+    And a LEAGUE_LOOKUP exists for league "100" platform "YAHOO" canonical "canon-prior"
+    And the Yahoo renew chain resolves to canonical "canon-prior" for onboarding owner "other_user"
+    When the onboarder runs an ONBOARD for "YAHOO" league "200" with fixture "yahoo/raw_data_2024.json"
+    Then the onboarder returns status 200
+    And the LEAGUE_LOOKUP for league "200" platform "YAHOO" points at canonical "canon-prior"
+    And no other METADATA was minted for league "200" platform "YAHOO"
+    And exactly one un-overwritten METADATA exists for canonical "canon-prior"
+
   Scenario: Onboarding an offseason Sleeper renewal registers a pending lookup (backend/league-onboarding, backend/scheduled-sleeper-auto-refresh)
     # The renewed season hasn't started (pre_draft), so there's nothing to process yet, but
     # the new league ID must still be persisted (pointing at the existing canonical, marked

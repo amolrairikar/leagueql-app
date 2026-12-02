@@ -107,6 +107,13 @@ Mapping allowing for lookup of a ESPN/SLEEPER league ID to its canonical league 
 }
 ```
 
+**Renewed season lookups (Sleeper and Yahoo).** Both platforms issue a new `league_id` each
+season. When a renewed season is onboarded and its `previous_league_id` (Sleeper) or `renew`
+(Yahoo) chain resolves to an already-onboarded league, the onboarder writes a new
+`LEAGUE_LOOKUP` for the new ID that points at the *existing* `canonical_league_id` instead of
+minting a new league (no second `METADATA`). The existing league's owner is not compared with
+the user onboarding the renewal.
+
 **Pending renewal variant (Sleeper).** A Sleeper league renews each season under a brand-new
 `league_id` linked to the prior season by `previous_league_id`. When a user connects the
 renewed season before it starts (`pre_draft`/`drafting`), the new ID is registered as a

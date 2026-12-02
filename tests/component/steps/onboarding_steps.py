@@ -72,6 +72,8 @@ def _run_onboarder(
     }
     if getattr(context, "canonical", None):
         event["canonicalLeagueId"] = context.canonical
+    if getattr(context, "onboard_owner", None):
+        event["ownerUserId"] = context.onboard_owner
     # The handler walks the Sleeper previous_league_id chain (a real HTTP call) for any
     # ONBOARD/REFRESH without a known canonical. Stub it so resolution is driven by the
     # scenario (``context.resolved_canonical``, default None = a brand-new league) instead
@@ -83,6 +85,15 @@ def _run_onboarder(
     )
     resolve_patch.start()
     context._patches.append(resolve_patch)
+    # Same for a Yahoo ONBOARD's renew-chain walk (a real Yahoo + LEAGUE_LOOKUP lookup, covered
+    # by unit tests); only an event carrying an owner id triggers it.
+    yahoo_resolve_patch = patch.object(
+        context.onboarder_handler,
+        "resolve_yahoo_canonical_league_id",
+        return_value=getattr(context, "resolved_yahoo_canonical", None),
+    )
+    yahoo_resolve_patch.start()
+    context._patches.append(yahoo_resolve_patch)
     ctx = MagicMock(aws_request_id="req", function_name="onboarder-test")
     context.onboard_response = context.onboarder_handler.lambda_handler(event, ctx)
     parsed = json.loads(context.onboard_response["body"])
@@ -335,6 +346,17 @@ def step_chain_resolves(context, canonical):
     context.resolved_canonical = canonical
 
 
+@given(
+    'the Yahoo renew chain resolves to canonical "{canonical}" for onboarding owner "{owner}"'
+)
+def step_yahoo_chain_resolves(context, canonical, owner):
+    # Drives the stubbed resolve_yahoo_canonical_league_id in _run_onboarder so a renewed
+    # Yahoo season (new league ID) maps back to an already-onboarded league. The onboarding
+    # owner is a different user than the existing league's owner (owner mismatch is ignored).
+    context.resolved_yahoo_canonical = canonical
+    context.onboard_owner = owner
+
+
 @then(
     'a pending LEAGUE_LOOKUP exists for league "{league_id}" '
     'pending season "{season}" canonical "{canonical}"'
@@ -346,6 +368,35 @@ def step_pending_lookup(context, league_id, season, canonical):
     assert item.get("pending_season") == season
     # No seasons set yet — the not-yet-started season must not surface until it has data.
     assert "seasons" not in item
+
+
+@then(
+    'the LEAGUE_LOOKUP for league "{league_id}" platform "{platform}" '
+    'points at canonical "{canonical}"'
+)
+def step_lookup_points_at(context, league_id, platform, canonical):
+    item = get_item(context, f"LEAGUE#{league_id}#PLATFORM#{platform}", "LEAGUE_LOOKUP")
+    assert item, f"no LEAGUE_LOOKUP for league {league_id}"
+    assert item["canonical_league_id"] == canonical, item["canonical_league_id"]
+
+
+@then('no other METADATA was minted for league "{league_id}" platform "{platform}"')
+def step_no_other_metadata(context, league_id, platform):
+    # A duplicate canonical league would carry its own METADATA keyed by a freshly minted UUID
+    # that this league's LEAGUE_LOOKUP points at; resolution to the existing canonical means
+    # the lookup points elsewhere and the only METADATA is the seeded one.
+    from boto3.dynamodb.conditions import Key
+
+    lookup = get_item(
+        context, f"LEAGUE#{league_id}#PLATFORM#{platform}", "LEAGUE_LOOKUP"
+    )
+    table = context.ddb_resource.Table(context.table_name)
+    resp = table.query(
+        KeyConditionExpression=Key("PK").eq(f"LEAGUE#{lookup['canonical_league_id']}")
+        & Key("SK").eq("METADATA")
+    )
+    owners = {i.get("owner_user_id") for i in resp["Items"]}
+    assert "other_user" not in owners, "METADATA was minted for the renewing user"
 
 
 @then('exactly one un-overwritten METADATA exists for canonical "{canonical}"')
