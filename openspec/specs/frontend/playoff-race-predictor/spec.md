@@ -33,7 +33,7 @@ The predictor SHALL render a standings table ordered by projected wins descendin
 - **THEN** the row shows an up/down movement indicator of the seed change
 
 ### Requirement: Show the playoff cutoff line
-The standings table SHALL draw a cutoff line after the league's configured number of playoff teams, visually distinguishing seeds that would make the playoffs. When the playoff-team count was not provided by the platform and a default was used, the cutoff SHALL be labeled as assumed.
+The standings table SHALL draw a cutoff line after the league's configured number of playoff teams, visually distinguishing seeds that would make the playoffs, and SHALL mark teams that have clinched a playoff spot with a checkmark and teams that are mathematically eliminated with a red X. When the playoff-team count was not provided by the platform and a default was used, the cutoff SHALL be labeled as assumed.
 
 #### Scenario: Cutoff at configured count
 - **WHEN** the league settings report `num_playoff_teams`
@@ -50,6 +50,18 @@ The standings table SHALL draw a cutoff line after the league's configured numbe
 #### Scenario: Tie-only rivals do not clinch
 - **WHEN** a team leads on wins but a rival could still finish tied with it on wins, leaving the seat to the points-for tiebreaker
 - **THEN** its row does not show a clinched indicator
+
+#### Scenario: Eliminated team
+- **WHEN** at least `num_playoff_teams` rivals already have strictly more wins than the team can reach by winning all of its remaining unpicked games
+- **THEN** its row shows a red X eliminated indicator
+
+#### Scenario: Tie-only rivals do not eliminate
+- **WHEN** a team's best possible win total only ties rivals' current wins, leaving the seat to the points-for tiebreaker
+- **THEN** its row does not show an eliminated indicator
+
+#### Scenario: Indicators hidden when all games are picked
+- **WHEN** every remaining matchup has a pick
+- **THEN** no row shows a clinched or eliminated indicator
 
 ### Requirement: Show each team's record entering the week
 Each team card in a matchup SHALL display the team's record entering that week — its baseline record plus the results of the user's picks in earlier weeks only. A pick in the current week SHALL NOT change the record shown on that same card.
