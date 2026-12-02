@@ -1,11 +1,13 @@
 import json
 import uuid
 
+import botocore.exceptions
 import requests
 from onboarding_service import OnboardingService
 from sleeper_client import resolve_sleeper_canonical_league_id
 from utils import UpstreamAuthError, correlation_id_var, logger, publish_failure
 from writer import write_pending_league_lookup
+from yahoo_client import resolve_yahoo_canonical_league_id
 
 from common.espn_credentials import ESPNReauthRequired
 from common.espn_credentials import from_env as espn_credentials_from_env
@@ -15,6 +17,7 @@ from common.job_status import (
     write_job_status,
 )
 from common.tracing import init_tracing, traced_handler
+from common.yahoo_tokens import YahooReauthRequired
 
 # Continue the trace started upstream (API or league refresh) → Better Stack (backend/otel-tracing).
 # A no-op unless tracing is configured, so tests / unconfigured envs are unaffected.
@@ -233,6 +236,77 @@ def _handle(event, context) -> dict[str, str | int]:
             )
 
     owner_user_id = event.get("ownerUserId")
+
+    # Yahoo issues a new league ID each season, linking seasons via the ``renew`` pointer. An
+    # ONBOARD of a league ID we don't know yet may be a renewal of an already-onboarded league
+    # (backend/league-onboarding): walk its renew chain against LEAGUE_LOOKUP using the owner's
+    # linked token. A hit is folded into the new-season-refresh path exactly like a Sleeper
+    # renewal (the owner of the existing canonical league is intentionally not compared); a miss
+    # falls through and mints a brand-new league.
+    if (
+        request_type == "ONBOARD"
+        and not canonical_league_id
+        and body.get("platform") == "YAHOO"
+        and owner_user_id
+    ):
+        logger.info(
+            "Yahoo ONBOARD received with no canonical league ID; walking renew chain for league %s",
+            body.get("leagueId"),
+        )
+        try:
+            canonical_league_id = resolve_yahoo_canonical_league_id(
+                league_id=str(body["leagueId"]), owner_user_id=owner_user_id
+            )
+        except YahooReauthRequired as e:
+            logger.warning(
+                "Yahoo link missing or revoked while resolving renewal for league %s: %s",
+                body.get("leagueId"),
+                e,
+            )
+            _record_failure(request_type, "YAHOO_AUTH", body)
+            return {
+                "statusCode": 401,
+                "body": json.dumps(
+                    {
+                        "status": "failed",
+                        "error_msg": "Yahoo account must be re-linked.",
+                    }
+                ),
+            }
+        except ValueError as e:
+            # Entered league isn't among the user's Yahoo leagues: not a renewal we can resolve.
+            # Fall through so OnboardingService raises the same error and records the failure
+            # exactly as it did before renewal resolution existed.
+            logger.warning("Could not resolve Yahoo renewal, continuing: %s", e)
+        except (
+            requests.exceptions.HTTPError,
+            botocore.exceptions.ClientError,
+        ) as e:
+            logger.error("Error resolving Yahoo canonical league ID: %s", e)
+            code = (
+                classify_http_error(e)
+                if isinstance(e, requests.exceptions.HTTPError)
+                else "INTERNAL"
+            )
+            _record_failure(request_type, code, body, error_detail=str(e))
+            return {
+                "statusCode": 502,
+                "body": json.dumps(
+                    {
+                        "status": "failed",
+                        "error_msg": "An upstream service error occurred.",
+                    }
+                ),
+            }
+
+        if canonical_league_id:
+            is_new_season_refresh = True
+            request_type = "REFRESH"
+            logger.info(
+                "Resolved canonical_league_id=%s for new Yahoo season; handling as new-season refresh (is_new_season_refresh=True)",
+                canonical_league_id,
+            )
+
     auto_refresh = body.get("autoRefresh")
 
     # ESPN scheduled auto-refresh path: the league_refresh Lambda invokes an ESPN REFRESH with

@@ -1084,3 +1084,129 @@ class TestLambdaHandlerEspnAutoRefresh:
             result = onboarder_handler.lambda_handler(event, MagicMock())
 
         assert result["statusCode"] == 200
+
+
+class TestLambdaHandlerYahooOnboardRenewal:
+    """A Yahoo ONBOARD walks the renew chain: a renewal of an already-onboarded league reuses
+    the existing canonical (no duplicate METADATA); anything else behaves as before."""
+
+    def _event(self, **extra):
+        return {
+            "requestType": "ONBOARD",
+            "ownerUserId": "user_1",
+            "body": {"leagueId": "200", "platform": "YAHOO"},
+            **extra,
+        }
+
+    def _run(self, onboarder_handler, event, resolver):
+        svc = MagicMock()
+        svc.canonical_league_id = "whatever"
+        with (
+            patch.object(
+                onboarder_handler, "resolve_yahoo_canonical_league_id", resolver
+            ),
+            patch.object(
+                onboarder_handler, "OnboardingService", return_value=svc
+            ) as mock_cls,
+            patch.object(onboarder_handler, "write_job_status") as mock_wjs,
+        ):
+            result = onboarder_handler.lambda_handler(event, MagicMock())
+        return result, mock_cls, mock_wjs
+
+    def test_renewal_reuses_existing_canonical_as_refresh(self, onboarder_handler):
+        resolver = MagicMock(return_value="canonical-abc")
+        result, mock_cls, _ = self._run(onboarder_handler, self._event(), resolver)
+
+        assert result["statusCode"] == 200
+        resolver.assert_called_once_with(league_id="200", owner_user_id="user_1")
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["canonical_league_id"] == "canonical-abc"
+        assert kwargs["is_new_season_refresh"] is True
+        assert kwargs["request_type"] == "REFRESH"
+
+    def test_no_match_mints_fresh_canonical(self, onboarder_handler):
+        result, mock_cls, _ = self._run(
+            onboarder_handler, self._event(), MagicMock(return_value=None)
+        )
+        assert result["statusCode"] == 200
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["canonical_league_id"] is None
+        assert kwargs["is_new_season_refresh"] is False
+        assert kwargs["request_type"] == "ONBOARD"
+
+    def test_league_not_in_users_leagues_falls_through(self, onboarder_handler):
+        # The resolver's ValueError is not fatal: OnboardingService reports it as before.
+        result, mock_cls, _ = self._run(
+            onboarder_handler,
+            self._event(),
+            MagicMock(side_effect=ValueError("not among the linked user's leagues")),
+        )
+        assert result["statusCode"] == 200
+        assert mock_cls.call_args.kwargs["request_type"] == "ONBOARD"
+
+    def test_refresh_does_not_resolve(self, onboarder_handler):
+        resolver = MagicMock()
+        event = self._event(requestType="REFRESH", canonicalLeagueId="canon-1")
+        self._run(onboarder_handler, event, resolver)
+        resolver.assert_not_called()
+
+    def test_onboard_with_canonical_does_not_resolve(self, onboarder_handler):
+        resolver = MagicMock()
+        self._run(onboarder_handler, self._event(canonicalLeagueId="canon-1"), resolver)
+        resolver.assert_not_called()
+
+    def test_missing_owner_does_not_resolve(self, onboarder_handler):
+        resolver = MagicMock()
+        event = self._event()
+        del event["ownerUserId"]
+        self._run(onboarder_handler, event, resolver)
+        resolver.assert_not_called()
+
+    def test_other_platform_does_not_resolve(self, onboarder_handler):
+        resolver = MagicMock()
+        event = self._event()
+        event["body"]["platform"] = "ESPN"
+        event["body"]["season"] = "2026"
+        event["body"]["s2"] = "s2"
+        event["body"]["swid"] = "{swid}"
+        self._run(onboarder_handler, event, resolver)
+        resolver.assert_not_called()
+
+    def test_revoked_link_records_yahoo_auth(self, onboarder_handler):
+        from common.yahoo_tokens import YahooReauthRequired
+
+        result, mock_cls, mock_wjs = self._run(
+            onboarder_handler,
+            self._event(),
+            MagicMock(side_effect=YahooReauthRequired("revoked")),
+        )
+        assert result["statusCode"] == 401
+        mock_cls.assert_not_called()
+        assert mock_wjs.call_args.args[1] == "FAILED"
+        assert mock_wjs.call_args.kwargs["failure_code"] == "YAHOO_AUTH"
+
+    def test_http_error_classified_as_upstream(self, onboarder_handler):
+        import requests
+
+        result, mock_cls, mock_wjs = self._run(
+            onboarder_handler,
+            self._event(),
+            MagicMock(side_effect=requests.exceptions.HTTPError("boom")),
+        )
+        assert result["statusCode"] == 502
+        mock_cls.assert_not_called()
+        assert mock_wjs.call_args.kwargs["failure_code"] == "UPSTREAM"
+
+    def test_dynamodb_error_recorded_as_internal(self, onboarder_handler):
+        import botocore.exceptions
+
+        err = botocore.exceptions.ClientError(
+            {"Error": {"Code": "InternalError", "Message": "x"}}, "GetItem"
+        )
+        with patch.object(onboarder_handler, "publish_failure"):
+            result, mock_cls, mock_wjs = self._run(
+                onboarder_handler, self._event(), MagicMock(side_effect=err)
+            )
+        assert result["statusCode"] == 502
+        mock_cls.assert_not_called()
+        assert mock_wjs.call_args.kwargs["failure_code"] == "INTERNAL"

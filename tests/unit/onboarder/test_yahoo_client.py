@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import botocore.exceptions
 import pytest
+import requests
 
 
 @pytest.fixture
@@ -122,6 +124,144 @@ class TestResolveSeasons:
             )
             yc.YahooClient("100", "user_1", token_provider=lambda: "tok-xyz")
         assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer tok-xyz"
+
+
+def _http_ok(payload):
+    return MagicMock(**{"json.return_value": payload, "raise_for_status": MagicMock()})
+
+
+def _ddb_hit(canonical):
+    return {"Item": {"canonical_league_id": {"S": canonical}}}
+
+
+class TestResolveYahooCanonicalLeagueId:
+    """A renewed Yahoo season resolves to the canonical league of a prior season in its
+    ``renew`` chain (backend/league-onboarding), via LEAGUE_LOOKUP."""
+
+    @pytest.fixture(autouse=True)
+    def _table_env(self, monkeypatch):
+        monkeypatch.setenv("DYNAMODB_TABLE_NAME", "test-table")
+
+    def _resolve(self, yc, payload, ddb_side_effect, league_id="200"):
+        with (
+            patch("requests.get", return_value=_http_ok(payload)) as mock_get,
+            patch.object(
+                yc._dynamodb, "get_item", side_effect=ddb_side_effect
+            ) as mock_ddb,
+        ):
+            result = yc.resolve_yahoo_canonical_league_id(
+                league_id, "user_1", token_provider=lambda: "tok-xyz"
+            )
+        return result, mock_get, mock_ddb
+
+    def _chain_payload(self):
+        # 2027 (200) renews 2026 (100) renews 2025 (90).
+        return _user_leagues_payload(
+            [
+                ("500", _league_meta("500.l.200", "200", "2027", renew="470_100")),
+                ("470", _league_meta("470.l.100", "100", "2026", renew="461_90")),
+                ("461", _league_meta("461.l.90", "90", "2025")),
+            ]
+        )
+
+    def test_immediate_prior_season_hit(self, yc):
+        result, mock_get, mock_ddb = self._resolve(
+            yc, self._chain_payload(), [_ddb_hit("canon-1")]
+        )
+        assert result == "canon-1"
+        key = mock_ddb.call_args.kwargs["Key"]
+        assert key["PK"]["S"] == "LEAGUE#100#PLATFORM#YAHOO"
+        assert key["SK"]["S"] == "LEAGUE_LOOKUP"
+        assert mock_ddb.call_count == 1
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == (
+            "Bearer tok-xyz"
+        )
+
+    def test_older_season_hit_continues_walk(self, yc):
+        result, _, mock_ddb = self._resolve(
+            yc, self._chain_payload(), [{}, _ddb_hit("canon-old")]
+        )
+        assert result == "canon-old"
+        pks = [c.kwargs["Key"]["PK"]["S"] for c in mock_ddb.call_args_list]
+        assert pks == ["LEAGUE#100#PLATFORM#YAHOO", "LEAGUE#90#PLATFORM#YAHOO"]
+
+    def test_item_without_canonical_id_continues_walk(self, yc):
+        result, _, _ = self._resolve(
+            yc, self._chain_payload(), [{"Item": {"PK": {"S": "x"}}}, _ddb_hit("c2")]
+        )
+        assert result == "c2"
+
+    def test_no_hit_returns_none(self, yc):
+        result, _, mock_ddb = self._resolve(yc, self._chain_payload(), [{}, {}])
+        assert result is None
+        assert mock_ddb.call_count == 2
+
+    def test_no_renew_pointer_returns_none_without_lookup(self, yc):
+        payload = _user_leagues_payload(
+            [("500", _league_meta("500.l.200", "200", "2027"))]
+        )
+        result, _, mock_ddb = self._resolve(yc, payload, [])
+        assert result is None
+        mock_ddb.assert_not_called()
+
+    def test_broken_chain_prior_not_in_user_leagues(self, yc):
+        payload = _user_leagues_payload(
+            [("500", _league_meta("500.l.200", "200", "2027", renew="470_100"))]
+        )
+        result, _, mock_ddb = self._resolve(yc, payload, [])
+        assert result is None
+        mock_ddb.assert_not_called()
+
+    def test_prior_league_without_id_is_skipped(self, yc):
+        payload = _user_leagues_payload(
+            [
+                ("500", _league_meta("500.l.200", "200", "2027", renew="470_100")),
+                ("470", _league_meta("470.l.100", "", "2026")),
+            ]
+        )
+        result, _, mock_ddb = self._resolve(yc, payload, [])
+        assert result is None
+        mock_ddb.assert_not_called()
+
+    def test_entered_league_not_in_users_leagues_raises(self, yc):
+        with pytest.raises(ValueError, match="not among"):
+            self._resolve(yc, self._chain_payload(), [], league_id="999")
+
+    def test_http_error_raises(self, yc):
+        bad = MagicMock()
+        bad.raise_for_status.side_effect = requests.exceptions.HTTPError("boom")
+        with (
+            patch("requests.get", return_value=bad),
+            pytest.raises(requests.exceptions.HTTPError),
+        ):
+            yc.resolve_yahoo_canonical_league_id(
+                "200", "user_1", token_provider=lambda: "tok"
+            )
+
+    def test_dynamodb_client_error_raises(self, yc):
+        err = botocore.exceptions.ClientError(
+            {"Error": {"Code": "InternalError", "Message": "fail"}}, "GetItem"
+        )
+        with pytest.raises(botocore.exceptions.ClientError):
+            self._resolve(yc, self._chain_payload(), err)
+
+    def test_default_token_provider_uses_owner_token_engine(self, yc):
+        token_client = MagicMock()
+        cached = MagicMock()
+        cached.get.return_value = "engine-tok"
+        payload = _user_leagues_payload(
+            [("500", _league_meta("500.l.200", "200", "2027"))]
+        )
+        with (
+            patch("common.yahoo_tokens.from_env", return_value=token_client),
+            patch.object(yc, "CachedAccessToken", return_value=cached) as mock_cat,
+            patch("requests.get", return_value=_http_ok(payload)) as mock_get,
+        ):
+            assert yc.resolve_yahoo_canonical_league_id("200", "user_9") is None
+        mock_cat.assert_called_once_with(token_client, "user_9")
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == (
+            "Bearer engine-tok"
+        )
 
 
 @pytest.fixture
