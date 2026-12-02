@@ -14,8 +14,21 @@ export interface ChangelogRelease {
   sections: ChangelogSection[];
 }
 
+// Items are plain text; `[label](/path)` renders as an in-app link.
 // Newest release first.
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: '1.15.0',
+    date: 'November 26, 2026',
+    sections: [
+      {
+        title: 'Added',
+        items: [
+          "Automatic removal of unused leagues. A league that nobody has opened for one year is now permanently removed to free up storage. Automatic refreshes don't count as opening it, and you can connect a removed league again at any time. See the new [Unused League Removal](/docs#unused-league-removal) section in the docs and the updated FAQ and privacy policy for details.",
+        ],
+      },
+    ],
+  },
   {
     version: '1.14.0',
     date: 'October 26, 2026',

@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 
 import { ConnectingALeagueSection } from '@/features/instructions/section-connecting-a-league';
 import { GettingStartedSection } from '@/features/instructions/section-getting-started';
@@ -10,9 +11,17 @@ import { useScrollSpy } from '@/features/instructions/use-scroll-spy';
 export default function InstructionsPage() {
   const { activeId, contentRef } = useScrollSpy('getting-started');
 
+  const { hash } = useLocation();
+
+  // Deep links like /docs#unused-league-removal jump to that section; otherwise start at the top.
   useEffect(() => {
-    window.scrollTo(0, 0);
-  }, []);
+    const target = hash ? document.getElementById(hash.slice(1)) : null;
+    if (target) {
+      target.scrollIntoView();
+    } else {
+      window.scrollTo(0, 0);
+    }
+  }, [hash]);
 
   return (
     <div className="container mx-auto flex h-full max-w-6xl flex-col px-4 pt-20">

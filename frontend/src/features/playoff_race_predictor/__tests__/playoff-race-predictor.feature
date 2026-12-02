@@ -78,3 +78,14 @@ Feature: Playoff-race predictor (frontend/playoff-race-predictor)
     And the frozen cells of the 2 playoff rows keep the playoff highlight
     And the playoff line label is frozen
     And the frozen column is capped on mobile with wrapping names
+
+  Scenario: Clinched teams show a check and eliminated teams show a red X
+    Given an in-progress season where two teams have clinched and two are eliminated
+    When I open the playoff bracket page
+    Then I see 2 clinched markers
+    And I see 2 eliminated markers
+
+  Scenario: No eliminated markers when nobody is out
+    Given an early season with nothing decided
+    When I open the playoff bracket page
+    Then I see no eliminated markers

@@ -190,6 +190,60 @@ describe('projectStandings clinched flag and same-record ties', () => {
   });
 });
 
+describe('projectStandings eliminated flag', () => {
+  // t1 and t2 are 2-0, t3 and t4 are 0-2; 2 playoff spots; week 3 unplayed.
+  const matchups = () => [
+    game('t1', 't3', 1, 100, 50),
+    game('t2', 't4', 1, 100, 50),
+    game('t1', 't4', 2, 100, 50),
+    game('t2', 't3', 2, 100, 50),
+    game('t1', 't2', 3),
+    game('t3', 't4', 3),
+  ];
+  const build = () =>
+    buildPredictorModel(
+      matchups(),
+      settings({ num_playoff_teams: 2, regular_season_weeks: 3 }),
+      'live',
+    );
+
+  it('marks teams eliminated only while games remain unpicked', () => {
+    const model = build();
+    const before = projectStandings(model, {});
+    for (const id of ['t3', 't4']) {
+      const row = before.find((r) => r.team.teamId === id)!;
+      expect(row.eliminated).toBe(true);
+      expect(row.clinched).toBe(false);
+    }
+    for (const id of ['t1', 't2']) {
+      const row = before.find((r) => r.team.teamId === id)!;
+      expect(row.eliminated).toBe(false);
+      expect(row.clinched).toBe(true);
+    }
+    const after = projectStandings(model, { '3:0': 't1', '3:1': 't3' });
+    expect(after.every((r) => !r.eliminated && !r.clinched)).toBe(true);
+  });
+
+  it('does not eliminate a team when a rival can only tie its best case', () => {
+    // t1 2-0; t2 1-1, t3 1-1, t4 0-2. One playoff spot. t3 can reach 2 wins and only
+    // tie t1's 2 wins, so the seat would come down to points-for.
+    const model = buildPredictorModel(
+      [
+        game('t1', 't2', 1, 100, 50),
+        game('t3', 't4', 1, 100, 50),
+        game('t1', 't4', 2, 100, 50),
+        game('t2', 't3', 2, 100, 50),
+        game('t1', 't3', 3),
+        game('t2', 't4', 3),
+      ],
+      settings({ num_playoff_teams: 1, regular_season_weeks: 3 }),
+      'live',
+    );
+    const rows = projectStandings(model, {});
+    expect(rows.find((r) => r.team.teamId === 't2')!.eliminated).toBe(false);
+  });
+});
+
 describe('recordEnteringWeek', () => {
   it('includes earlier-week picks but not the current week', () => {
     const model = buildPredictorModel(liveMatchups(), settings(), 'live');

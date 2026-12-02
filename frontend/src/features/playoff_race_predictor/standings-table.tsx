@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Check, Info } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Info, X } from 'lucide-react';
 import { useMemo } from 'react';
 
 import {
@@ -241,6 +241,12 @@ export function StandingRowView({
                   <Check
                     className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
                     aria-label="Clinched a playoff spot"
+                  />
+                )}
+                {row.eliminated && (
+                  <X
+                    className="w-3.5 h-3.5 shrink-0 text-red-600 dark:text-red-400"
+                    aria-label="Eliminated from playoff contention"
                   />
                 )}
               </span>

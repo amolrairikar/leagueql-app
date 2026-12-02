@@ -90,6 +90,7 @@ export interface StandingRow {
   /** Baseline seed minus projected seed: positive = moved up. */
   movement: number;
   clinched: boolean;
+  eliminated: boolean;
 }
 
 const emptyRecord = (): BaseRecord => ({ wins: 0, losses: 0, ties: 0, pf: 0 });
@@ -350,11 +351,10 @@ export function recordEnteringWeek(
   return { wins, losses, ties };
 }
 
-function computeClinched(
+function remainingGames(
   model: PredictorModel,
   picks: Picks,
-  projected: Map<string, BaseRecord>,
-): Set<string> {
+): Map<string, number> {
   const remaining = new Map<string, number>();
   for (const id of model.teams.keys()) remaining.set(id, 0);
   for (const group of model.weeks) {
@@ -364,6 +364,14 @@ function computeClinched(
       remaining.set(pm.teamBId, (remaining.get(pm.teamBId) ?? 0) + 1);
     }
   }
+  return remaining;
+}
+
+function computeClinched(
+  model: PredictorModel,
+  remaining: Map<string, number>,
+  projected: Map<string, BaseRecord>,
+): Set<string> {
   const clinched = new Set<string>();
   for (const [id, rec] of projected) {
     const minWins = rec.wins;
@@ -378,6 +386,28 @@ function computeClinched(
     if (canFinishAbove < model.numPlayoffTeams) clinched.add(id);
   }
   return clinched;
+}
+
+/**
+ * Teams that can no longer reach the playoffs by record: at least `numPlayoffTeams`
+ * rivals already have strictly more wins than this team can reach. A rival that can
+ * only tie leaves the seat to points-for, so it does not eliminate.
+ */
+function computeEliminated(
+  model: PredictorModel,
+  remaining: Map<string, number>,
+  projected: Map<string, BaseRecord>,
+): Set<string> {
+  const eliminated = new Set<string>();
+  for (const [id, rec] of projected) {
+    const maxWins = rec.wins + (remaining.get(id) ?? 0);
+    let strictlyAhead = 0;
+    for (const [otherId, otherRec] of projected) {
+      if (otherId !== id && otherRec.wins > maxWins) strictlyAhead++;
+    }
+    if (strictlyAhead >= model.numPlayoffTeams) eliminated.add(id);
+  }
+  return eliminated;
 }
 
 /**
@@ -409,7 +439,9 @@ export function projectStandings(
     .sort(compareRecords);
   const baselineSeed = new Map(baselineOrder.map((r, i) => [r.id, i]));
 
-  const clinched = computeClinched(model, picks, projected);
+  const remaining = remainingGames(model, picks);
+  const clinched = computeClinched(model, remaining, projected);
+  const eliminated = computeEliminated(model, remaining, projected);
   const anyRemaining = totalPickableMatchups(model) > Object.keys(picks).length;
 
   return [...projected.entries()]
@@ -429,6 +461,7 @@ export function projectStandings(
         inPlayoffs,
         movement: (baselineSeed.get(r.id) ?? i) - i,
         clinched: inPlayoffs && anyRemaining && clinched.has(r.id),
+        eliminated: !inPlayoffs && anyRemaining && eliminated.has(r.id),
       };
     });
 }
