@@ -109,3 +109,7 @@ Feature: Public pages render (frontend/landing-page, frontend/instructions-docs,
     When I open the changelog page
     Then I see the heading "Changelog"
     And I see "v1.1.0"
+
+  Scenario: A docs deep link scrolls to its section
+    When I open the docs page at "#unused-league-removal"
+    Then the "Unused League Removal" section is scrolled into view

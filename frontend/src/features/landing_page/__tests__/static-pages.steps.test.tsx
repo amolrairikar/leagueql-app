@@ -1,7 +1,8 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { defineFeature, loadFeature } from 'jest-cucumber';
 import { http, HttpResponse } from 'msw';
+import { vi } from 'vitest';
 
 import ChangelogPage from '@/features/changelog/changelog-page';
 import InstructionsPage from '@/features/instructions/instructions-page';
@@ -433,6 +434,21 @@ defineFeature(feature, (test) => {
     });
     and(/^I see "(.*)"$/, async (text) => {
       expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
+    });
+  });
+
+  test('A docs deep link scrolls to its section', ({ when, then }) => {
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView');
+    when(/^I open the docs page at "(.*)"$/, async (hash) => {
+      await renderRoute(<InstructionsPage />, { route: `/docs${hash}` });
+    });
+    then(/^the "(.*)" section is scrolled into view$/, async (title) => {
+      await screen.findAllByText(title);
+      await waitFor(() => {
+        const ids = (scrollSpy.mock.contexts as Element[]).map((el) => el.id);
+        expect(ids).toContain('unused-league-removal');
+      });
+      scrollSpy.mockRestore();
     });
   });
 });

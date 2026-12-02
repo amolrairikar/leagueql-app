@@ -1,9 +1,35 @@
+import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+
 import TocPageLayout, { type TocItem } from '@/components/toc-page-layout';
 import { CHANGELOG } from '@/features/changelog/constants';
 
 /** Anchor id for a release, e.g. "v1-1-0". */
 function releaseId(version: string): string {
   return `v${version.replace(/\./g, '-')}`;
+}
+
+const LINK_PATTERN = /\[([^\]]+)\]\((\/[^)\s]*)\)/g;
+
+/** Render an item, turning `[label](/path)` into an in-app link. */
+function renderItem(text: string) {
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(LINK_PATTERN)) {
+    parts.push(text.slice(last, m.index));
+    parts.push(
+      <Link
+        key={m.index}
+        to={m[2]}
+        className="text-primary underline underline-offset-2 hover:text-primary/80"
+      >
+        {m[1]}
+      </Link>,
+    );
+    last = m.index + m[0].length;
+  }
+  parts.push(text.slice(last));
+  return parts;
 }
 
 const tocItems: TocItem[] = CHANGELOG.map((release) => ({
@@ -37,7 +63,7 @@ export default function ChangelogPage() {
               <h3 className="font-semibold text-foreground">{section.title}</h3>
               <ul className="list-disc pl-6 space-y-1 text-muted-foreground leading-relaxed">
                 {section.items.map((item, i) => (
-                  <li key={i}>{item}</li>
+                  <li key={i}>{renderItem(item)}</li>
                 ))}
               </ul>
             </div>

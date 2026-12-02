@@ -93,6 +93,19 @@ const NOTHING_DECISIVE: MatchupItem[] = [
   game('t2', 'bob', 't4', 'dave', 2),
 ];
 
+// Three regular-season weeks, two played, week 3 unplayed. alice and carol are 2-0 and
+// bob and dave are 0-2 with at most one more win -> alice/carol have clinched and
+// bob/dave are eliminated for the 2 playoff spots.
+const SETTINGS_THREE_WEEKS = [{ ...SETTINGS[0], regular_season_weeks: 3 }];
+const CLINCH_AND_ELIMINATE: MatchupItem[] = [
+  game('t1', 'alice', 't2', 'bob', 1, 100, 90),
+  game('t3', 'carol', 't4', 'dave', 1, 100, 80),
+  game('t1', 'alice', 't4', 'dave', 2, 100, 80),
+  game('t3', 'carol', 't2', 'bob', 2, 100, 80),
+  game('t1', 'alice', 't3', 'carol', 3),
+  game('t2', 'bob', 't4', 'dave', 3),
+];
+
 defineFeature(feature, (test) => {
   const open = async () => {
     await renderRoute(<PlayoffBracket />, {
@@ -454,6 +467,58 @@ defineFeature(feature, (test) => {
           '[overflow-wrap:anywhere]',
         );
       }
+    });
+  });
+
+  test('Clinched teams show a check and eliminated teams show a red X', ({
+    given,
+    when,
+    then,
+    and,
+  }) => {
+    given(
+      'an in-progress season where two teams have clinched and two are eliminated',
+      () => {
+        server.use(
+          leagueQuery({
+            PLAYOFF_BRACKET: [],
+            MATCHUPS: CLINCH_AND_ELIMINATE,
+            WEEKLY_STANDINGS: [],
+            LEAGUE_SETTINGS: SETTINGS_THREE_WEEKS,
+          }),
+        );
+      },
+    );
+    when('I open the playoff bracket page', open);
+    then(/^I see (\d+) clinched markers$/, async (n) => {
+      expect(
+        await screen.findAllByLabelText('Clinched a playoff spot'),
+      ).toHaveLength(Number(n));
+    });
+    and(/^I see (\d+) eliminated markers$/, async (n) => {
+      expect(
+        await screen.findAllByLabelText('Eliminated from playoff contention'),
+      ).toHaveLength(Number(n));
+    });
+  });
+
+  test('No eliminated markers when nobody is out', ({ given, when, then }) => {
+    given('an early season with nothing decided', () => {
+      server.use(
+        leagueQuery({
+          PLAYOFF_BRACKET: [],
+          MATCHUPS: NOTHING_DECISIVE,
+          WEEKLY_STANDINGS: [],
+          LEAGUE_SETTINGS: SETTINGS,
+        }),
+      );
+    });
+    when('I open the playoff bracket page', open);
+    then('I see no eliminated markers', async () => {
+      await screen.findAllByText('alice');
+      expect(
+        screen.queryByLabelText('Eliminated from playoff contention'),
+      ).toBeNull();
     });
   });
 });
