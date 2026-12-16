@@ -988,9 +988,14 @@ resource "aws_cloudwatch_metric_alarm" "lineup_backfill_dlq_messages" {
   }
 }
 
-resource "aws_cloudwatch_metric_alarm" "onboarder_errors" {
+# One alarm on the dimensionless AWS/Lambda Errors metric (every function in this
+# account + region, dev included) replaces the former per-function background-job error
+# alarms, keeping the account within the CloudWatch alarm free tier. The alert identifies
+# the region, not the function; find the failing Lambda via Better Stack / its log group.
+# The API Lambda keeps its own named alarm below.
+resource "aws_cloudwatch_metric_alarm" "lambda_errors_all" {
   count               = local.region == "east" && var.environment == "prod" ? 1 : 0
-  alarm_name          = "leagueql-onboarder-${var.environment}-errors"
+  alarm_name          = "leagueql-lambda-errors-${var.environment}-${local.region}"
   comparison_operator = "GreaterThanOrEqualToThreshold"
   evaluation_periods  = 1
   metric_name         = "Errors"
@@ -998,118 +1003,10 @@ resource "aws_cloudwatch_metric_alarm" "onboarder_errors" {
   period              = 300
   statistic           = "Sum"
   threshold           = 1
-  alarm_description   = "Onboarder Lambda error detected"
+  alarm_description   = "A Lambda function in this account/region reported an error (check Better Stack or Lambda logs for which one)"
   alarm_actions       = [aws_sns_topic.lambda_alerts[0].arn]
   ok_actions          = [aws_sns_topic.lambda_alerts[0].arn]
   treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    FunctionName = "leagueql-onboarder-${var.environment}"
-  }
-
-  tags = {
-    environment = var.environment
-    project     = "leagueql"
-    managed-by  = "terraform"
-  }
-}
-
-resource "aws_cloudwatch_metric_alarm" "processor_errors" {
-  count               = local.region == "east" && var.environment == "prod" ? 1 : 0
-  alarm_name          = "leagueql-processor-${var.environment}-errors"
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  evaluation_periods  = 1
-  metric_name         = "Errors"
-  namespace           = "AWS/Lambda"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 1
-  alarm_description   = "Processor Lambda error detected"
-  alarm_actions       = [aws_sns_topic.lambda_alerts[0].arn]
-  ok_actions          = [aws_sns_topic.lambda_alerts[0].arn]
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    FunctionName = "leagueql-processor-${var.environment}"
-  }
-
-  tags = {
-    environment = var.environment
-    project     = "leagueql"
-    managed-by  = "terraform"
-  }
-}
-
-resource "aws_cloudwatch_metric_alarm" "league_refresh_errors" {
-  count               = local.region == "east" && var.environment == "prod" ? 1 : 0
-  alarm_name          = "leagueql-league-refresh-${var.environment}-errors"
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  evaluation_periods  = 1
-  metric_name         = "Errors"
-  namespace           = "AWS/Lambda"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 1
-  alarm_description   = "League refresh Lambda error detected"
-  alarm_actions       = [aws_sns_topic.lambda_alerts[0].arn]
-  ok_actions          = [aws_sns_topic.lambda_alerts[0].arn]
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    FunctionName = "leagueql-league-refresh-${var.environment}"
-  }
-
-  tags = {
-    environment = var.environment
-    project     = "leagueql"
-    managed-by  = "terraform"
-  }
-}
-
-resource "aws_cloudwatch_metric_alarm" "league_reaper_errors" {
-  count               = local.region == "east" && var.environment == "prod" ? 1 : 0
-  alarm_name          = "leagueql-league-reaper-${var.environment}-errors"
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  evaluation_periods  = 1
-  metric_name         = "Errors"
-  namespace           = "AWS/Lambda"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 1
-  alarm_description   = "League reaper Lambda error detected"
-  alarm_actions       = [aws_sns_topic.lambda_alerts[0].arn]
-  ok_actions          = [aws_sns_topic.lambda_alerts[0].arn]
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    FunctionName = "leagueql-league-reaper-${var.environment}"
-  }
-
-  tags = {
-    environment = var.environment
-    project     = "leagueql"
-    managed-by  = "terraform"
-  }
-}
-
-resource "aws_cloudwatch_metric_alarm" "player_metadata_errors" {
-  count               = local.region == "east" && var.environment == "prod" ? 1 : 0
-  alarm_name          = "leagueql-sleeper-player-metadata-${var.environment}-errors"
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  evaluation_periods  = 1
-  metric_name         = "Errors"
-  namespace           = "AWS/Lambda"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 1
-  alarm_description   = "Player metadata Lambda error detected"
-  alarm_actions       = [aws_sns_topic.lambda_alerts[0].arn]
-  ok_actions          = [aws_sns_topic.lambda_alerts[0].arn]
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    FunctionName = "leagueql-sleeper-player-metadata-${var.environment}"
-  }
 
   tags = {
     environment = var.environment
