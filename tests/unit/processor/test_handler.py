@@ -963,6 +963,14 @@ class TestRegisterRawDataRegistersViews:
         assert "rosters" in logged_views
 
 
+class TestDynamoDbRetryConfig:
+    def test_adaptive_retries_beyond_the_default_attempts(self, processor_handler):
+        assert processor_handler.DDB_RETRY_CONFIG.retries == {
+            "mode": "adaptive",
+            "max_attempts": 10,
+        }
+
+
 class TestWriteItems:
     def test_batch_writes_each_item(self, processor_handler):
         mock_table = MagicMock()

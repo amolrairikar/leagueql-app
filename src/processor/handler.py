@@ -12,6 +12,7 @@ from enum import Enum
 from typing import Any
 
 import boto3
+import botocore.config
 import botocore.exceptions
 import duckdb
 import pandas as pd
@@ -30,8 +31,14 @@ init_tracing("leagueql-processor")
 
 s3_client = boto3.client("s3", config=RETRY_CONFIG)
 table_name = os.environ["DYNAMODB_TABLE_NAME"]
-table = boto3.resource("dynamodb", config=RETRY_CONFIG).Table(table_name)
-ddb_client = boto3.client("dynamodb", config=RETRY_CONFIG)
+# A full-history onboard writes one LEAGUE#{id} partition faster than DynamoDB allows for a
+# single partition, so the processor rides out throttling far longer than the shared policy
+# and slows its own request rate when throttled (backend/data-processing-pipeline).
+DDB_RETRY_CONFIG = botocore.config.Config(
+    retries={"mode": "adaptive", "max_attempts": 10}
+)
+table = boto3.resource("dynamodb", config=DDB_RETRY_CONFIG).Table(table_name)
+ddb_client = boto3.client("dynamodb", config=DDB_RETRY_CONFIG)
 
 
 ESPN_POSITION_ID_MAPPING = {
