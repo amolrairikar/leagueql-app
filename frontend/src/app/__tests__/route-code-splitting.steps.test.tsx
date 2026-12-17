@@ -1,9 +1,11 @@
 import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { defineFeature, loadFeature } from 'jest-cucumber';
 import { http, HttpResponse } from 'msw';
 
 import App from '../app';
 
+import { installChunkReload } from '@/lib/chunk-reload';
 import { setClerkState } from '@/test/clerk-mock';
 import { server } from '@/test/msw/server';
 import { setDemoMode, setLeagueCookie } from '@/test/render';
@@ -24,6 +26,7 @@ const mocks = vi.hoisted(() => {
     holdHome: false,
     holdDocs: false,
     failStandings: false,
+    matchupsError: undefined as Error | undefined,
   };
 });
 
@@ -43,6 +46,15 @@ vi.mock('@/features/season_standings/season-standings', () => {
   if (mocks.failStandings) throw new Error('Failed to fetch dynamically');
   return { default: () => <div>Standings page loaded</div> };
 });
+
+// Throws on render: React.lazy caches each import for the whole file, so a per-scenario
+// load failure is simulated after the module has loaded.
+vi.mock('@/features/matchups/matchups', () => ({
+  default: () => {
+    if (mocks.matchupsError) throw mocks.matchupsError;
+    return <div>Matchups page loaded</div>;
+  },
+}));
 
 const feature = loadFeature('src/app/__tests__/route-code-splitting.feature');
 
@@ -77,7 +89,33 @@ function demoMode() {
   setLeagueCookie('888888888', 'SLEEPER', ['2024']);
 }
 
+const reload = vi.fn();
+let uninstall: (() => void) | undefined;
+
+function removeMatchupsChunk() {
+  vi.stubGlobal(
+    'location',
+    Object.assign(new URL(window.location.href), { reload }),
+  );
+  uninstall = installChunkReload();
+  mocks.matchupsError = new Error('not a valid JavaScript MIME type');
+  window.dispatchEvent(
+    Object.assign(new Event('vite:preloadError'), {
+      payload: mocks.matchupsError,
+    }),
+  );
+}
+
 defineFeature(feature, (test) => {
+  afterEach(() => {
+    uninstall?.();
+    mocks.matchupsError = undefined;
+    reload.mockClear();
+    sessionStorage.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
   test('The landing page does not load league pages', ({
     given,
     when,
@@ -191,6 +229,64 @@ defineFeature(feature, (test) => {
     });
     then(/^I see "(.*)"$/, async (text) => {
       expect(await screen.findByText(text)).toBeInTheDocument();
+    });
+  });
+
+  test('A page from a replaced deployment offers a reload', ({
+    given,
+    and,
+    when,
+    then,
+  }) => {
+    given('the user is in demo mode', demoMode);
+    and('the browser is online', () => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    });
+    and('the matchups page code no longer exists', () => {
+      // The stubbed location is a copy, so set the route before stubbing.
+      window.history.pushState({}, '', '/matchups');
+      removeMatchupsChunk();
+      reload.mockClear(); // the automatic reload has already happened
+    });
+    when('the app opens the matchups page', async () => {
+      await openRoute('/matchups');
+    });
+    then(/^I see "(.*)"$/, async (text) => {
+      expect(await screen.findByText(text)).toBeInTheDocument();
+    });
+    and('the raw load error is not shown', () => {
+      expect(screen.queryByText(/MIME type/)).not.toBeInTheDocument();
+    });
+    when('the user presses Reload', async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    });
+    then('the page is reloaded', () => {
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('A page that fails to load offline shows the generic fallback', ({
+    given,
+    and,
+    when,
+    then,
+  }) => {
+    given('the user is in demo mode', demoMode);
+    and('the browser is offline', () => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    });
+    and('the matchups page code no longer exists', () => {
+      window.history.pushState({}, '', '/matchups');
+      removeMatchupsChunk();
+    });
+    when('the app opens the matchups page', async () => {
+      await openRoute('/matchups');
+    });
+    then(/^I see "(.*)"$/, async (text) => {
+      expect(await screen.findByText(text)).toBeInTheDocument();
+    });
+    and('the page is not reloaded automatically', () => {
+      expect(reload).not.toHaveBeenCalled();
     });
   });
 });

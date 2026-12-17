@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ErrorBoundary } from '../error-boundary';
 
+import { installChunkReload } from '@/lib/chunk-reload';
+
 // A child that throws on demand so we can drive the boundary into its error state.
 function Bomb({ explode }: { explode: boolean }) {
   if (explode) throw new Error('boom');
@@ -76,5 +78,35 @@ describe('ErrorBoundary', () => {
     await user.click(screen.getByText('stop throwing'));
 
     expect(screen.getByText('Something went wrong')).toBeInTheDocument();
+  });
+
+  it('offers a reload, without the raw error, for a stale chunk', async () => {
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload });
+    const uninstall = installChunkReload();
+    const error = new Error('not a valid JavaScript MIME type');
+    window.dispatchEvent(
+      Object.assign(new Event('vite:preloadError'), { payload: error }),
+    );
+    reload.mockClear(); // discard the automatic reload
+    function StaleChunk(): never {
+      throw error;
+    }
+
+    render(
+      <ErrorBoundary>
+        <StaleChunk />
+      </ErrorBoundary>,
+    );
+
+    expect(screen.getByText('A new version is available')).toBeInTheDocument();
+    expect(screen.queryByText(error.message)).not.toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    uninstall();
+    sessionStorage.clear();
+    vi.unstubAllGlobals();
   });
 });

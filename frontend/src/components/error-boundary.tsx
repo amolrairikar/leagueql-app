@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 import { Button } from '@/components/ui/button';
+import { isStaleChunkError } from '@/lib/chunk-reload';
 import { logger } from '@/lib/logger';
 import { recordException } from '@/lib/telemetry';
 
@@ -54,6 +55,22 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.error) {
       if (this.props.fallback) return this.props.fallback;
+
+      if (isStaleChunkError(this.state.error)) {
+        return (
+          <div className="flex flex-col items-center justify-center gap-4 p-12 text-center">
+            <p className="text-lg font-semibold text-foreground">
+              A new version is available
+            </p>
+            <p className="text-sm text-muted-foreground max-w-sm">
+              Reload to get the latest version of LeagueQL.
+            </p>
+            <Button variant="outline" onClick={() => window.location.reload()}>
+              Reload
+            </Button>
+          </div>
+        );
+      }
 
       return (
         <div className="flex flex-col items-center justify-center gap-4 p-12 text-center">
