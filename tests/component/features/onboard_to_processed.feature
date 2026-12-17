@@ -417,3 +417,18 @@ Feature: Onboard-to-processed pipeline (backend/league-onboarding, backend/data-
     And the processor processes the remembered manifest version
     Then a JOB_STATUS "COMPLETED" exists for the job
     And the league has at least one "STANDINGS#2023" item
+
+  Scenario: Temporary write throttling does not fail onboarding (backend/data-processing-pipeline)
+    Given Sleeper player metadata and stats are cached in S3
+    When the onboarder runs an ONBOARD for "SLEEPER" league "100" with fixture "sleeper/raw_data_2024.json"
+    And DynamoDB throttles the processor's next 4 batch writes
+    And the processor processes the onboarded league
+    Then a JOB_STATUS "COMPLETED" exists for the job
+    And the league has at least one "LEAGUE_SETTINGS#2024" item
+
+  Scenario: Persistent write throttling fails the job (backend/data-processing-pipeline)
+    Given Sleeper player metadata and stats are cached in S3
+    When the onboarder runs an ONBOARD for "SLEEPER" league "100" with fixture "sleeper/raw_data_2024.json"
+    And DynamoDB throttles every processor batch write
+    Then the processor fails with a throttling error
+    And a JOB_STATUS "FAILED" exists for the job

@@ -11,7 +11,10 @@ import sys
 import uuid
 from unittest.mock import MagicMock, patch
 
+import boto3
 from behave import given, step, then, when
+from botocore.awsrequest import AWSResponse
+from botocore.exceptions import ClientError
 from common_steps import get_item, load_fixture
 
 
@@ -477,6 +480,57 @@ def _invoke_processor(context, version_id=None):
 @when("the processor processes the onboarded league")
 def step_process(context):
     _invoke_processor(context)
+
+
+def _throttle_batch_writes(context, limit):
+    """Answer the processor's next ``limit`` BatchWriteItem attempts with a throttle.
+
+    The processor gets a fresh table built from its own retry config, so botocore's real
+    retry handling runs (backoff and rate-limit waits skipped) and the adaptive rate limiter's state
+    does not leak into later scenarios.
+    """
+    table = boto3.resource(
+        "dynamodb", config=context.processor_handler.DDB_RETRY_CONFIG
+    ).Table(context.table_name)
+    remaining = [limit]
+
+    def respond(request, **kwargs):
+        if remaining[0] <= 0:
+            return None
+        remaining[0] -= 1
+        body = b'{"__type": "ThrottlingException", "message": "Throughput exceeded"}'
+        return AWSResponse(request.url, 400, {}, MagicMock(stream=lambda: [body]))
+
+    table.meta.client.meta.events.register_first(
+        "before-send.dynamodb.BatchWriteItem", respond
+    )
+    for patcher in (
+        patch.object(context.processor_handler, "table", table),
+        patch("botocore.endpoint.time.sleep"),
+        patch("botocore.retries.bucket.TokenBucket.acquire", return_value=True),
+    ):
+        patcher.start()
+        context._patches.append(patcher)
+
+
+@when("DynamoDB throttles the processor's next {count:d} batch writes")
+def step_throttle_some_batch_writes(context, count):
+    _throttle_batch_writes(context, count)
+
+
+@when("DynamoDB throttles every processor batch write")
+def step_throttle_all_batch_writes(context):
+    _throttle_batch_writes(context, float("inf"))
+
+
+@then("the processor fails with a throttling error")
+def step_processor_throttled(context):
+    try:
+        _invoke_processor(context)
+    except ClientError as e:
+        assert e.response["Error"]["Code"] == "ThrottlingException", e
+    else:
+        raise AssertionError("expected the processor to fail")
 
 
 @when("I remember the current manifest version")
