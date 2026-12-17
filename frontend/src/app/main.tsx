@@ -6,12 +6,16 @@ import './index.css';
 import ClerkWithTheme from './clerk-with-theme.tsx';
 
 import { ThemeProvider } from '@/components/theme-provider';
+import { installChunkReload } from '@/lib/chunk-reload';
 import { initFeatureFlags } from '@/lib/feature-flags';
 import { initTelemetry } from '@/lib/telemetry';
 
 // OpenTelemetry tracing + Web Vitals → Better Stack (frontend/observability). No-op unless VITE_TRACES_URL
 // is configured (and never under Vitest), so dev/test bootstraps are unaffected.
 initTelemetry();
+
+// Reload once when a chunk from a replaced deployment fails to load (frontend/route-code-splitting).
+installChunkReload();
 
 function render() {
   createRoot(document.getElementById('root')!).render(
